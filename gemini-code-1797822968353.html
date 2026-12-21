@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>義大利麵製作｜3D 切炒煮盛遊戲</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    body {
+      margin: 0;
+      background: #181615;
+      color: #f4efe8;
+      font-family: "Noto Sans TC", system-ui, sans-serif;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+    }
+    .app {
+      width: min(960px, 100vw);
+      background: #23201e;
+      border: 1px solid #3a3430;
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 20px 60px rgba(0,0,0,.45);
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      background: #1b1817;
+      border-bottom: 1px solid #342f2c;
+    }
+    .steps { display: flex; gap: 6px; flex-wrap: wrap; }
+    .step-btn {
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid #443d38;
+      background: #2c2725;
+      color: #d8cfc4;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .step-btn.active { background: #c86d3b; color: #fff; border-color: #e08450; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 10px 16px;
+      background: #282422;
+      border-bottom: 1px solid #342f2c;
+    }
+    button, select {
+      padding: 7px 12px;
+      border-radius: 8px;
+      border: 1px solid #4d453f;
+      background: #35302d;
+      color: #f4efe8;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    button.primary { background: #b85d2b; border-color: #d4743e; }
+    .stage-wrap { position: relative; width: 100%; height: 480px; background: #12100f; }
+    #scene { width: 100%; height: 100%; display: block; touch-action: none; }
+    .hud {
+      position: absolute;
+      left: 14px; right: 14px; top: 12px;
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      pointer-events: none;
+    }
+    .pill {
+      background: rgba(20, 18, 17, 0.82);
+      border: 1px solid rgba(255,255,255,0.14);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+    }
+    .toast {
+      position: absolute;
+      left: 50%; bottom: 16px; transform: translateX(-50%);
+      background: rgba(24, 20, 18, 0.92);
+      border: 1px solid #d4743e;
+      padding: 8px 16px;
+      border-radius: 10px;
+      font-size: 14px;
+      pointer-events: none;
+    }
+    .result {
+      padding: 18px 20px;
+      background: #1d1917;
+      border-top: 1px solid #342f2c;
+      display: none;
+    }
+    .result.show { display: block; }
+    .score-big { font-size: 32px; font-weight: 700; color: #f0a46d; }
+  </style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <strong>義大利麵製作（1/5 ～ 5/5）</strong>
+    <div class="steps" id="stepTabs"></div>
+  </div>
+  <div class="toolbar" id="toolbar"></div>
+  <div class="stage-wrap">
+    <canvas id="scene"></canvas>
+    <div class="hud">
+      <div class="pill" id="hudLeft">步驟 1/5：滑鼠拖曳劃過食材切塊</div>
+      <div class="pill" id="hudRight">碗內：0 塊｜鹽：0g｜煮麵：0s</div>
+    </div>
+    <div class="toast" id="toast">點選食材放上砧板，拖曳劃線切開</div>
+  </div>
+  <div class="result" id="resultBox"></div>
+</div>
+
+<script>
+const state = {
+  step: 0,
+  bowl: [],          // { kind, size, color }
+  cutCount: 0,
+  cookSec: 0,
+  saltGrams: 0,
+  panHeat: 0,      // 0..120 (>100 焦掉)
+  sauceType: '紅醬',
+  sauceAmount: 0,  // 0..150
+  plateStrokes: 0,
+  boilTimer: null
+};
+
+const INGREDIENT_META = {
+  洋蔥: { color: 0xd9c2a3, core: 0xf0e4d2 },
+  番茄: { color: 0xc93b2b, core: 0xe87b5a },
+  蘑菇: { color: 0xb99b7c, core: 0xdfd0be },
+  牛肉: { color: 0x8f2d2c, core: 0xc76b63 },
+  培根: { color: 0xb8554d, core: 0xf2d0c5 }
+};
+
+const STEP_NAMES = ['1/5 切料', '2/5 炒料', '3/5 煮麵調味', '4/5 盛麵', '5/5 淋醬結算'];
+const tabsEl = document.getElementById('stepTabs');
+const toolbarEl = document.getElementById('toolbar');
+const toastEl = document.getElementById('toast');
+const hudLeft = document.getElementById('hudLeft');
+const hudRight = document.getElementById('hudRight');
+const resultBox = document.getElementById('resultBox');
+
+function toast(msg) { toastEl.textContent = msg; }
+
+// Three.js 場景
+const canvas = document.getElementById('scene');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1b1817);
+const camera = new THREE.PerspectiveCamera(45, canvas.clientWidth / canvas.clientHeight, 0.1, 100);
+camera.position.set(0, 6.2, 6.5);
+camera.lookAt(0, 0, 0);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+const dirLight = new THREE.DirectionalLight(0xfff1dc, 1.1);
+dirLight.position.set(5, 10, 6);
+scene.add(dirLight);
+
+// 桌面與工作物件群組
+const board = new THREE.Mesh(
+  new THREE.BoxGeometry(6.8, 0.35, 4.2),
+  new THREE.MeshStandardMaterial({ color: 0x6e472b, roughness: 0.75 })
+);
+scene.add(board);
+
+const workGroup = new THREE.Group();
+scene.add(workGroup);
+
+let activeItem = null;
+let pieceMeshes = [];
+
+function clearWork() {
+  while (workGroup.children.length) workGroup.remove(workGroup.children[0]);
+  pieceMeshes = [];
+}
+
+function spawnIngredient(name) {
+  clearWork();
+  const meta = INGREDIENT_META[name] || { color: 0xc97a4b };
+  const mesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.05, 1.15, 0.55, 18),
+    new THREE.MeshStandardMaterial({ color: meta.color, roughness: 0.55 })
+  );
+  mesh.position.set(0, 0.52, 0);
+  mesh.userData = { name, cuts: 0 };
+  workGroup.add(mesh);
+  activeItem = mesh;
+  toast(`已放上 ${name}，拖曳劃線切塊`);
+}
+
+function cutActiveItem(spread) {
+  if (!activeItem) return;
+  const name = activeItem.userData.name;
+  const meta = INGREDIENT_META[name];
+  workGroup.remove(activeItem);
+  activeItem = null;
+  state.cutCount++;
+
+  const count = Math.max(2, Math.min(5, Math.round(2 + spread * 2)));
+  const size = Number((0.45 + Math.random() * 0.65).toFixed(2));
+  for (let i = 0; i < count; i++) {
+    const p = new THREE.Mesh(
+      new THREE.BoxGeometry(size * 0.65, 0.34, size * 0.55),
+      new THREE.MeshStandardMaterial({ color: i % 2 ? meta.core : meta.color, roughness: 0.6 })
+    );
+    p.position.set((i - (count - 1) / 2) * 0.75, 0.42, (Math.random() - 0.5) * 1.1);
+    p.rotation.y = Math.random() * Math.PI;
+    workGroup.add(p);
+    pieceMeshes.push(p);
+    state.bowl.push({ kind: name, size, color: meta.color });
+  }
+  if (size < 0.55) toast('切得有點碎，口感會偏糊');
+  else if (size > 0.95) toast('切得滿大塊，像豪邁義式家常風');
+  else toast('大小剛剛好，長按或點「收進碗裡」');
+  updateHud();
+}
+
+function renderStepScene() {
+  clearWork();
+  resultBox.classList.remove('show');
+  if (state.step === 0) {
+    board.material.color.setHex(0x6e472b);
+    if (!activeItem) spawnIngredient('番茄');
+  } else if (state.step === 1) {
+    board.material.color.setHex(0x2b2d30);
+    const pan = new THREE.Mesh(
+      new THREE.CylinderGeometry(2.1, 1.7, 0.45, 28),
+      new THREE.MeshStandardMaterial({ color: 0x34383c, metalness: 0.6, roughness: 0.35 })
+    );
+    pan.position.y = 0.45;
+    workGroup.add(pan);
+    state.bowl.slice(-14).forEach((item, idx) => {
+      const m = new THREE.Mesh(
+        new THREE.BoxGeometry(0.35, 0.22, 0.32),
+        new THREE.MeshStandardMaterial({ color: state.panHeat > 100 ? 0x2b1d17 : item.color })
+      );
+      const a = idx * 0.9;
+      m.position.set(Math.cos(a) * 0.95, 0.72, Math.sin(a) * 0.95);
+      workGroup.add(m);
+    });
+  } else if (state.step === 2) {
+    board.material.color.setHex(0x25282c);
+    const pot = new THREE.Mesh(
+      new THREE.CylinderGeometry(2.0, 1.9, 1.35, 28),
+      new THREE.MeshStandardMaterial({ color: 0x8d969e, metalness: 0.7, roughness: 0.25 })
+    );
+    pot.position.y = 0.85;
+    workGroup.add(pot);
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.7, 1.45, -0.2),
+      new THREE.Vector3(-0.1, 1.55 - Math.min(0.4, state.cookSec * 0.02), 0.3),
+      new THREE.Vector3(0.6, 1.45, -0.1)
+    ]);
+    const pasta = new THREE.Mesh(
+      new THREE.TubeGeometry(curve, 20, 0.14, 8, false),
+      new THREE.MeshStandardMaterial({ color: 0xf1d18a })
+    );
+    workGroup.add(pasta);
+  } else {
+    board.material.color.setHex(0x4a382c);
+    const plate = new THREE.Mesh(
+      new THREE.CylinderGeometry(2.35, 1.9, 0.22, 32),
+      new THREE.MeshStandardMaterial({ color: 0xf4f1ea, roughness: 0.25 })
+    );
+    plate.position.y = 0.32;
+    workGroup.add(plate);
+    for (let i = 0; i < Math.min(18, 4 + state.plateStrokes * 2); i++) {
+      const m = new THREE.Mesh(
+        new THREE.TorusGeometry(0.55 + (i % 3) * 0.18, 0.11, 8, 20),
+        new THREE.MeshStandardMaterial({ color: 0xeec87c })
+      );
+      m.rotation.x = Math.PI / 2;
+      m.position.y = 0.48 + (i % 3) * 0.09;
+      workGroup.add(m);
+    }
+    if (state.sauceAmount > 0) {
+      const sColor = state.sauceType === '紅醬' ? 0xb53224 : state.sauceType === '青醬' ? 0x3b7a47 : 0xe8dcb8;
+      const sauce = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.45, 1.65, 0.14, 24),
+        new THREE.MeshStandardMaterial({ color: sColor, roughness: 0.18 })
+      );
+      sauce.position.y = 0.65;
+      workGroup.add(sauce);
+    }
+  }
+}
+
+function renderToolbar() {
+  toolbarEl.innerHTML = '';
+  if (state.step === 0) {
+    Object.keys(INGREDIENT_META).forEach((k) => {
+      const b = document.createElement('button');
+      b.textContent = `+ ${k}`;
+      b.onclick = () => spawnIngredient(k);
+      toolbarEl.appendChild(b);
+    });
+    const clearBtn = document.createElement('button');
+    clearBtn.textContent = '清空砧板';
+    clearBtn.onclick = () => { clearWork(); activeItem = null; toast('砧板已清空'); };
+    toolbarEl.appendChild(clearBtn);
+  } else if (state.step === 1) {
+    const stir = document.createElement('button');
+    stir.className = 'primary';
+    stir.textContent = '翻炒 (+18% 火候)';
+    stir.onclick = () => {
+      state.panHeat += 18;
+      toast(state.panHeat > 100 ? '焦掉了！火候太高' : `炒製程度 ${state.panHeat}%`);
+      renderStepScene(); updateHud();
+    };
+    toolbarEl.appendChild(stir);
+  } else if (state.step === 2) {
+    const boil = document.createElement('button');
+    boil.className = 'primary';
+    boil.textContent = '煮麵 +5 秒';
+    boil.onclick = () => {
+      state.cookSec += 5;
+      toast(state.cookSec > 25 ? '麵快爛了！建議起鍋' : `已煮 ${state.cookSec} 秒`);
+      renderStepScene(); updateHud();
+    };
+    const salt = document.createElement('button');
+    salt.textContent = '灑鹽 +2g';
+    salt.onclick = () => {
+      state.saltGrams += 2;
+      toast(state.saltGrams > 6 ? '太鹹了！小心扣分' : `已灑鹽 ${state.saltGrams}g`);
+      updateHud();
+    };
+    toolbarEl.append(boil, salt);
+  } else if (state.step === 3) {
+    const scoop = document.createElement('button');
+    scoop.className = 'primary';
+    scoop.textContent = '捲麵盛盤';
+    scoop.onclick = () => { state.plateStrokes++; renderStepScene(); toast('麵巢已疊高'); };
+    toolbarEl.appendChild(scoop);
+  } else {
+    const sel = document.createElement('select');
+    ['紅醬', '白醬', '青醬'].forEach((t) => {
+      const o = document.createElement('option');
+      o.value = t; o.textContent = t;
+      if (t === state.sauceType) o.selected = true;
+      sel.appendChild(o);
+    });
+    sel.onchange = () => { state.sauceType = sel.value; renderStepScene(); };
+    const pour = document.createElement('button');
+    pour.textContent = '淋醬（可續加）';
+    pour.onclick = () => { state.sauceAmount += 35; renderStepScene(); updateHud(); };
+    const finish = document.createElement('button');
+    finish.className = 'primary';
+    finish.textContent = '完成並評分';
+    finish.onclick = showResult;
+    toolbarEl.append(sel, pour, finish);
+  }
+}
+
+function renderTabs() {
+  tabsEl.innerHTML = '';
+  STEP_NAMES.forEach((label, idx) => {
+    const b = document.createElement('button');
+    b.className = 'step-btn' + (idx === state.step ? ' active' : '');
+    b.textContent = label;
+    b.onclick = () => { state.step = idx; renderTabs(); renderToolbar(); renderStepScene(); updateHud(); };
+    tabsEl.appendChild(b);
+  });
+}
+
+function updateHud() {
+  hudLeft.textContent = `步驟 ${STEP_NAMES[state.step]}`;
+  hudRight.textContent = `切塊：${state.bowl.length}｜鹽：${state.saltGrams}g｜煮麵：${state.cookSec}s｜醬：${state.sauceAmount}%`;
+}
+
+function showResult() {
+  let score = 100;
+  const notes = [];
+  if (state.bowl.length < 4) { score -= 20; notes.push('配料太少'); }
+  if (state.panHeat > 100) { score -= 25; notes.push('炒焦了'); }
+  if (state.cookSec < 10 || state.cookSec > 30) { score -= 20; notes.push('煮麵火候偏差'); }
+  if (state.saltGrams > 6) { score -= 20; notes.push('太鹹'); }
+  if (state.sauceAmount < 30) { score -= 15; notes.push('醬汁不足'); }
+  score = Math.max(0, score);
+  const rank = score >= 90 ? 'S' : score >= 80 ? 'A' : score >= 65 ? 'B' : score >= 50 ? 'C' : 'D';
+  const title = score >= 90 ? `傳說級${state.sauceType}義大利麵` : score >= 65 ? `家常${state.sauceType}義大利麵` : '這是…實驗室義大利麵？';
+
+  resultBox.innerHTML = `
+    <div class="score-big">${rank} 級・${score} 分</div>
+    <div>料理名稱：<strong>${title}</strong></div>
+    <div>講評：${notes.length ? notes.join('、') : '火候、鹹度與擺盤都相當到位！'}</div>
+  `;
+  resultBox.classList.add('show');
+}
+
+// 拖曳劃線切菜／淋醬
+let pointerDown = false;
+let startX = 0;
+canvas.addEventListener('pointerdown', (e) => { pointerDown = true; startX = e.clientX; });
+window.addEventListener('pointerup', (e) => {
+  if (!pointerDown) return;
+  pointerDown = false;
+  const dist = Math.abs(e.clientX - startX);
+  if (dist < 18) return;
+  if (state.step === 0 && activeItem) cutActiveItem(dist / 120);
+  if (state.step === 4) { state.sauceAmount += 25; renderStepScene(); updateHud(); }
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  workGroup.rotation.y += 0.002;
+  renderer.render(scene, camera);
+}
+
+renderTabs();
+renderToolbar();
+renderStepScene();
+updateHud();
+animate();
+</script>
+</body>
+</html>
